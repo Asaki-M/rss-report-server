@@ -7,49 +7,58 @@ const DEFAULT_HEADERS = {
 const parser = new Parser()
 
 export interface RssItem {
-  title: string | null
-  link: string | null
-  guid: string | null
-  pubDate: string | null
-  description: string | null
+  title: string
+  link: string
+  guid: string
+  pubDate: string
+  description: string
   categories: string[]
 }
 
 export interface RssFeed {
-  title: string | null
-  link: string | null
-  description: string | null
-  language: string | null
-  lastBuildDate: string | null
+  title: string
+  link: string
+  description: string
+  language: string
+  lastBuildDate: string
   items: RssItem[]
 }
 
-export async function fetchRssFeed(url: string): Promise<string> {
-  const response = await fetch(url, { headers: DEFAULT_HEADERS })
+class RSSService {
+  private async fetchRssFeed(url: string): Promise<string> {
+    const response = await fetch(url, { headers: DEFAULT_HEADERS })
 
-  if (!response.ok) {
-    throw new Error(`RSS 请求失败: ${response.status} ${response.statusText}`)
+    if (!response.ok) {
+      throw new Error(`RSS 请求失败: ${response.status} ${response.statusText}`)
+    }
+
+    return await response.text()
   }
 
-  return await response.text()
-}
+  private async parseRssXml(xml: string): Promise<RssFeed> {
+    const feed = await parser.parseString(xml)
 
-export async function parseRssXml(xml: string): Promise<RssFeed> {
-  const feed = await parser.parseString(xml)
+    return {
+      title: feed.title ?? '',
+      link: feed.link ?? '',
+      description: feed.description ?? '',
+      language: feed['language'] ?? '',
+      lastBuildDate: feed['lastBuildDate'] ?? '',
+      items: (feed.items ?? []).map(item => ({
+        title: item.title ?? '',
+        link: item.link ?? '',
+        guid: item.guid ?? '',
+        pubDate: item.pubDate ?? '',
+        description: item.contentSnippet ?? item.content ?? '',
+        categories: item.categories ?? [],
+      })),
+    }
+  }
 
-  return {
-    title: feed.title ?? null,
-    link: feed.link ?? null,
-    description: feed.description ?? null,
-    language: feed['language'] ?? null,
-    lastBuildDate: feed['lastBuildDate'] ?? null,
-    items: (feed.items ?? []).map(item => ({
-      title: item.title ?? null,
-      link: item.link ?? null,
-      guid: item.guid ?? null,
-      pubDate: item.pubDate ?? null,
-      description: item.contentSnippet ?? item.content ?? null,
-      categories: item.categories ?? [],
-    })),
+  async fetchAndParseRss(url: string): Promise<RssFeed> {
+    const raw = await this.fetchRssFeed(url)
+    return await this.parseRssXml(raw)
   }
 }
+
+export const RssService = new RSSService()

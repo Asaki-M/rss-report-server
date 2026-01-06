@@ -24,3 +24,5 @@ yarn.lock
 
 .deploy-cache
 .initial-cache
+.pnpm-store
+.env

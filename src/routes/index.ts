@@ -1,17 +1,15 @@
 import type { Router as ExpressRouter, NextFunction, Request, Response } from 'express'
 import { Router } from 'express'
 
-import { fetchRssFeed, parseRssXml } from '../services/rssService.js'
+import { getCategorizedRss, GITHUB_BLOG_RSS_URL, GOOGLE_BLOG_RSS_URL, MDN_BLOG_RSS_URL } from '../controller/rssControlller.js'
+import { RssService } from '../services/index.js'
 
 const router: ExpressRouter = Router()
-
-const GITHUB_BLOG_RSS_URL = 'https://github.blog/feed/'
 
 // API 路由
 router.get('/rss/github-blog', async (_req: Request, res: Response, next: NextFunction) => {
   try {
-    const raw = await fetchRssFeed(GITHUB_BLOG_RSS_URL)
-    const feed = await parseRssXml(raw)
+    const feed = await RssService.fetchAndParseRss(GITHUB_BLOG_RSS_URL)
 
     res.json({
       success: true,
@@ -26,6 +24,44 @@ router.get('/rss/github-blog', async (_req: Request, res: Response, next: NextFu
     next(error)
   }
 })
+
+router.get('/rss/google-blog', async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const feed = await RssService.fetchAndParseRss(GOOGLE_BLOG_RSS_URL)
+
+    res.json({
+      success: true,
+      source: 'google-blog',
+      url: GOOGLE_BLOG_RSS_URL,
+      fetchedAt: new Date().toISOString(),
+      feed,
+      ai: null,
+    })
+  }
+  catch (error) {
+    next(error)
+  }
+})
+
+router.get('/rss/mdn-blog', async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const feed = await RssService.fetchAndParseRss(MDN_BLOG_RSS_URL)
+
+    res.json({
+      success: true,
+      source: 'mdn-blog',
+      url: MDN_BLOG_RSS_URL,
+      fetchedAt: new Date().toISOString(),
+      feed,
+      ai: null,
+    })
+  }
+  catch (error) {
+    next(error)
+  }
+})
+
+router.get('/rss/ai/categorized', getCategorizedRss)
 
 // 根路径
 router.use('/', (_req, res) => {
