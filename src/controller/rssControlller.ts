@@ -16,6 +16,7 @@ const RSS_SOURCES = [
 export async function getCategorizedRss(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const filterRecent24h = parseBoolean(req.query['recent24h'] ?? req.query['filter24h'])
+    const pageSize = parsePageSize(req.query['size'])
     const feeds = await Promise.all(
       RSS_SOURCES.map(async source => ({
         ...source,
@@ -23,9 +24,17 @@ export async function getCategorizedRss(req: Request, res: Response, next: NextF
       })),
     )
 
+    const aggregatedFeedOptions: Parameters<typeof buildAggregatedFeed>[1] = {}
+    if (filterRecent24h) {
+      aggregatedFeedOptions.filter = filterItemsInLast24Hours
+    }
+    if (typeof pageSize === 'number') {
+      aggregatedFeedOptions.pageSize = pageSize
+    }
+
     const aggregatedFeed = buildAggregatedFeed(
       feeds.map(item => item.feed),
-      filterRecent24h ? filterItemsInLast24Hours : undefined,
+      aggregatedFeedOptions,
     )
     const categorized = await OpenRouterService.categorizeRssFeed(aggregatedFeed)
 
@@ -43,7 +52,10 @@ export async function getCategorizedRss(req: Request, res: Response, next: NextF
 
 function buildAggregatedFeed(
   feeds: RssFeed[],
-  filter?: (items: RssFeed['items']) => RssFeed['items'],
+  options?: {
+    filter?: (items: RssFeed['items']) => RssFeed['items']
+    pageSize?: number
+  },
 ): RssFeed {
   const base = feeds[0] ?? {
     title: '',
@@ -55,12 +67,14 @@ function buildAggregatedFeed(
   }
 
   const items = feeds.flatMap(feed => feed.items)
-  const filteredItems = filter ? filter(items) : items
+  const filteredItems = options?.filter ? options.filter(items) : items
+  const sortedItems = filteredItems.slice().sort((a, b) => parsePubDate(b.pubDate) - parsePubDate(a.pubDate))
+  const limitedItems = typeof options?.pageSize === 'number' ? sortedItems.slice(0, options.pageSize) : sortedItems
 
   return {
     ...base,
     title: base.title || 'Aggregated RSS',
-    items: filteredItems,
+    items: limitedItems,
   }
 }
 
@@ -82,6 +96,15 @@ function filterItemsInLast24Hours(items: RssFeed['items']): RssFeed['items'] {
   })
 }
 
+function parsePubDate(value: string | undefined): number {
+  if (!value) {
+    return 0
+  }
+
+  const parsed = Date.parse(value)
+  return Number.isNaN(parsed) ? 0 : parsed
+}
+
 function parseBoolean(value: unknown): boolean {
   if (Array.isArray(value)) {
     return parseBoolean(value[0])
@@ -97,4 +120,25 @@ function parseBoolean(value: unknown): boolean {
   }
 
   return false
+}
+
+function parsePageSize(value: unknown): number | undefined {
+  if (Array.isArray(value)) {
+    return parsePageSize(value[0])
+  }
+
+  if (typeof value === 'number' && Number.isInteger(value) && value > 0) {
+    return value
+  }
+
+  if (typeof value !== 'string') {
+    return undefined
+  }
+
+  const parsed = Number.parseInt(value, 10)
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed <= 0) {
+    return undefined
+  }
+
+  return parsed
 }
