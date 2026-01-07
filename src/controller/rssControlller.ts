@@ -1,11 +1,15 @@
 import type { NextFunction, Request, Response } from 'express'
 
 import type { RssFeed } from '../services/rssService.js'
-import { OpenRouterService, RssService } from '../services/index.js'
+
+import process from 'node:process'
+import { DailyCategorizedCache, OpenRouterService, RssService } from '../services/index.js'
 
 export const GITHUB_BLOG_RSS_URL = 'https://github.blog/feed/'
 export const GOOGLE_BLOG_RSS_URL = 'https://blog.google/rss/'
 export const MDN_BLOG_RSS_URL = 'http://developer.mozilla.org/en-US/blog/rss.xml'
+
+const DAILY_SIZE = 20
 
 const RSS_SOURCES = [
   { source: 'github-blog', url: GITHUB_BLOG_RSS_URL },
@@ -16,7 +20,47 @@ const RSS_SOURCES = [
 export async function getCategorizedRss(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const filterRecent24h = parseBoolean(req.query['recent24h'] ?? req.query['filter24h'])
-    const pageSize = parsePageSize(req.query['size'])
+    const cached = await DailyCategorizedCache.getLatest()
+    if (!cached) {
+      if (process.env['VERCEL'] !== '1') {
+        res.status(500).json({
+          success: false,
+          error: 'KV 未配置，无法读取缓存（本地调试请先配置 KV 或直接调用刷新接口）',
+        })
+        return
+      }
+
+      res.status(503).json({
+        success: false,
+        error: '缓存尚未生成，请稍后重试',
+      })
+      return
+    }
+
+    const categorized = filterRecent24h ? filterCategorizedInLast24Hours(cached.categorized) : cached.categorized
+
+    res.json({
+      ...cached,
+      categorized,
+    })
+  }
+  catch (error) {
+    next(error)
+  }
+}
+
+export async function refreshDailyCategorizedRss(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    if (!isCronAuthorized(req)) {
+      res.status(401).json({
+        success: false,
+        error: 'Unauthorized',
+      })
+      return
+    }
+
+    const targetDate = typeof req.query['date'] === 'string' ? req.query['date'] : undefined
+
     const feeds = await Promise.all(
       RSS_SOURCES.map(async source => ({
         ...source,
@@ -24,25 +68,26 @@ export async function getCategorizedRss(req: Request, res: Response, next: NextF
       })),
     )
 
-    const aggregatedFeedOptions: Parameters<typeof buildAggregatedFeed>[1] = {}
-    if (filterRecent24h) {
-      aggregatedFeedOptions.filter = filterItemsInLast24Hours
-    }
-    if (typeof pageSize === 'number') {
-      aggregatedFeedOptions.pageSize = pageSize
-    }
-
     const aggregatedFeed = buildAggregatedFeed(
       feeds.map(item => item.feed),
-      aggregatedFeedOptions,
+      { pageSize: DAILY_SIZE },
     )
+
     const categorized = await OpenRouterService.categorizeRssFeed(aggregatedFeed)
 
-    res.json({
-      success: true,
+    const payload = {
+      success: true as const,
       fetchedAt: new Date().toISOString(),
       sources: RSS_SOURCES,
+      size: DAILY_SIZE,
       categorized,
+    }
+
+    const stored = await DailyCategorizedCache.setForDate(payload, targetDate)
+
+    res.json({
+      ...payload,
+      date: stored.date,
     })
   }
   catch (error) {
@@ -53,7 +98,6 @@ export async function getCategorizedRss(req: Request, res: Response, next: NextF
 function buildAggregatedFeed(
   feeds: RssFeed[],
   options?: {
-    filter?: (items: RssFeed['items']) => RssFeed['items']
     pageSize?: number
   },
 ): RssFeed {
@@ -67,8 +111,7 @@ function buildAggregatedFeed(
   }
 
   const items = feeds.flatMap(feed => feed.items)
-  const filteredItems = options?.filter ? options.filter(items) : items
-  const sortedItems = filteredItems.slice().sort((a, b) => parsePubDate(b.pubDate) - parsePubDate(a.pubDate))
+  const sortedItems = items.slice().sort((a, b) => parsePubDate(b.pubDate) - parsePubDate(a.pubDate))
   const limitedItems = typeof options?.pageSize === 'number' ? sortedItems.slice(0, options.pageSize) : sortedItems
 
   return {
@@ -76,24 +119,6 @@ function buildAggregatedFeed(
     title: base.title || 'Aggregated RSS',
     items: limitedItems,
   }
-}
-
-function filterItemsInLast24Hours(items: RssFeed['items']): RssFeed['items'] {
-  const now = Date.now()
-  const windowStart = now - 24 * 60 * 60 * 1000
-
-  return items.filter((item) => {
-    if (!item.pubDate) {
-      return false
-    }
-
-    const parsed = Date.parse(item.pubDate)
-    if (Number.isNaN(parsed)) {
-      return false
-    }
-
-    return parsed >= windowStart && parsed <= now
-  })
 }
 
 function parsePubDate(value: string | undefined): number {
@@ -122,23 +147,70 @@ function parseBoolean(value: unknown): boolean {
   return false
 }
 
-function parsePageSize(value: unknown): number | undefined {
-  if (Array.isArray(value)) {
-    return parsePageSize(value[0])
+function isCronAuthorized(req: Request): boolean {
+  const secret = process.env['CRON_SECRET']
+  if (!secret) {
+    return true
   }
 
-  if (typeof value === 'number' && Number.isInteger(value) && value > 0) {
-    return value
+  const isVercelCron
+    = process.env['VERCEL'] === '1'
+    // eslint-disable-next-line style/indent-binary-ops
+    && (req.headers['x-vercel-cron'] === '1' || req.headers['x-vercel-cron'] === 'true')
+
+  if (isVercelCron) {
+    return true
   }
 
-  if (typeof value !== 'string') {
-    return undefined
+  const header = req.headers.authorization ?? ''
+  if (typeof header === 'string' && header.startsWith('Bearer ')) {
+    const token = header.slice('Bearer '.length).trim()
+    if (token && token === secret) {
+      return true
+    }
   }
 
-  const parsed = Number.parseInt(value, 10)
-  if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed <= 0) {
-    return undefined
+  const querySecret = req.query['secret']
+  if (typeof querySecret === 'string' && querySecret === secret) {
+    return true
   }
 
-  return parsed
+  return false
+}
+
+function filterCategorizedInLast24Hours(categorized: unknown): unknown {
+  if (!categorized || typeof categorized !== 'object') {
+    return categorized
+  }
+
+  const now = Date.now()
+  const windowStart = now - 24 * 60 * 60 * 1000
+
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(categorized as Record<string, unknown>)) {
+    if (!Array.isArray(value)) {
+      out[key] = value
+      continue
+    }
+
+    out[key] = value.filter((item) => {
+      if (!item || typeof item !== 'object') {
+        return false
+      }
+
+      const pubDate = (item as Record<string, unknown>)['pubDate']
+      if (typeof pubDate !== 'string' || !pubDate) {
+        return false
+      }
+
+      const parsed = Date.parse(pubDate)
+      if (Number.isNaN(parsed)) {
+        return false
+      }
+
+      return parsed >= windowStart && parsed <= now
+    })
+  }
+
+  return out
 }

@@ -29,6 +29,12 @@ interface CategorizedItem {
 
 type CategorizedResult = Record<CategoryName, CategorizedItem[]>
 
+interface CategorizedItemRef {
+  title: string
+  link: string
+  guid: string
+}
+
 class OpenRouterService {
   private openRouter: OpenRouter
 
@@ -52,7 +58,7 @@ class OpenRouterService {
         link: item.link,
         guid: item.guid,
         pubDate: item.pubDate,
-        description: item.description,
+        description: item.description.slice(0, 800),
         categories: item.categories,
       })),
     }
@@ -65,7 +71,8 @@ class OpenRouterService {
       '- Deduplicate by link or guid (keep the most recent by pubDate if needed).',
       '- Each item must appear in exactly one category; if unsure, use Other.',
       '- Output JSON only with all category keys.',
-      '- Output item format: { "title": string }.',
+      '- Output item format: { "title": string, "link": string, "guid": string }.',
+      '- Use the exact link/guid from the input items; do not invent new ones.',
       '- Use feed.title as source; if empty, use the host from feed.link.',
       'Input JSON:',
       JSON.stringify(payload),
@@ -88,14 +95,63 @@ class OpenRouterService {
     if (!messageContent) {
       return this.createEmptyCategorizedResult()
     }
-    try {
-      const parsedContent = JSON.parse(messageContent as string)
-      return this.enrichCategorizedContent(parsedContent, feed)
-    }
-    catch (error) {
-      logger.error('OpenRouterService: categorizeRssFeed: invalid JSON', error)
+
+    const parsedContent = this.parseModelJson(String(messageContent))
+    if (!parsedContent) {
+      logger.error('OpenRouterService: categorizeRssFeed: invalid JSON')
       return this.createEmptyCategorizedResult()
     }
+
+    return this.enrichCategorizedContent(parsedContent, feed)
+  }
+
+  private parseModelJson(text: string): unknown | null {
+    const trimmed = text.trim()
+    if (!trimmed) {
+      return null
+    }
+
+    try {
+      return JSON.parse(trimmed)
+    }
+    catch {
+      // continue
+    }
+
+    const unfenced = this.stripCodeFences(trimmed)
+
+    const firstBrace = unfenced.indexOf('{')
+    const lastBrace = unfenced.lastIndexOf('}')
+    if (firstBrace === -1 || lastBrace === -1 || lastBrace <= firstBrace) {
+      return null
+    }
+
+    const sliced = unfenced.slice(firstBrace, lastBrace + 1)
+    try {
+      return JSON.parse(sliced)
+    }
+    catch {
+      return null
+    }
+  }
+
+  private stripCodeFences(text: string): string {
+    const firstFence = text.indexOf('```')
+    if (firstFence === -1) {
+      return text.trim()
+    }
+
+    const startContent = text.indexOf('\n', firstFence + 3)
+    if (startContent === -1) {
+      return text.trim()
+    }
+
+    const endFence = text.indexOf('```', startContent + 1)
+    if (endFence === -1) {
+      return text.trim()
+    }
+
+    return text.slice(startContent + 1, endFence).trim()
   }
 
   private enrichCategorizedContent(parsed: unknown, feed: RssFeed): CategorizedResult {
@@ -104,8 +160,20 @@ class OpenRouterService {
       return result
     }
 
+    const itemsByLink = new Map<string, RssFeed['items'][number]>()
+    const itemsByGuid = new Map<string, RssFeed['items'][number]>()
     const itemsByTitle = new Map<string, RssFeed['items'][number]>()
     for (const item of feed.items) {
+      const linkKey = item.link.trim()
+      if (linkKey && !itemsByLink.has(linkKey)) {
+        itemsByLink.set(linkKey, item)
+      }
+
+      const guidKey = item.guid.trim()
+      if (guidKey && !itemsByGuid.has(guidKey)) {
+        itemsByGuid.set(guidKey, item)
+      }
+
       const key = this.normalizeTitle(item.title)
       if (!key) {
         continue
@@ -122,15 +190,20 @@ class OpenRouterService {
       }
 
       for (const rawItem of rawItems) {
-        const title = this.extractTitle(rawItem)
+        const itemRef = this.extractItemRef(rawItem)
+        const title = itemRef.title
         if (!title) {
           continue
         }
 
-        const matched = itemsByTitle.get(this.normalizeTitle(title))
+        const matched = (
+          (itemRef.link ? itemsByLink.get(itemRef.link) : undefined)
+          ?? (itemRef.guid ? itemsByGuid.get(itemRef.guid) : undefined)
+          ?? itemsByTitle.get(this.normalizeTitle(title))
+        )
         result[category].push({
           title: matched?.title ?? title,
-          link: matched?.link ?? '',
+          link: matched?.link ?? itemRef.link,
           guid: matched?.guid ?? '',
           pubDate: matched?.pubDate ?? '',
           description: matched?.description ?? '',
@@ -142,17 +215,20 @@ class OpenRouterService {
     return result
   }
 
-  private extractTitle(rawItem: unknown): string {
+  private extractItemRef(rawItem: unknown): CategorizedItemRef {
     if (typeof rawItem === 'string') {
-      return rawItem.trim()
+      return { title: rawItem.trim(), link: '', guid: '' }
     }
 
     if (!rawItem || typeof rawItem !== 'object') {
-      return ''
+      return { title: '', link: '', guid: '' }
     }
 
     const record = rawItem as Record<string, unknown>
-    return typeof record['title'] === 'string' ? record['title'].trim() : ''
+    const title = typeof record['title'] === 'string' ? record['title'].trim() : ''
+    const link = typeof record['link'] === 'string' ? record['link'].trim() : ''
+    const guid = typeof record['guid'] === 'string' ? record['guid'].trim() : ''
+    return { title, link, guid }
   }
 
   private normalizeTitle(title: string): string {

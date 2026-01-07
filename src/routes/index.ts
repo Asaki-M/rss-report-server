@@ -1,7 +1,7 @@
 import type { Router as ExpressRouter, NextFunction, Request, Response } from 'express'
 import { Router } from 'express'
 
-import { getCategorizedRss, GITHUB_BLOG_RSS_URL, GOOGLE_BLOG_RSS_URL, MDN_BLOG_RSS_URL } from '../controller/rssControlller.js'
+import { getCategorizedRss, refreshDailyCategorizedRss, GITHUB_BLOG_RSS_URL, GOOGLE_BLOG_RSS_URL, MDN_BLOG_RSS_URL } from '../controller/rssControlller.js'
 import { RssService } from '../services/index.js'
 
 const router: ExpressRouter = Router()
@@ -62,6 +62,7 @@ router.get('/rss/mdn-blog', async (_req: Request, res: Response, next: NextFunct
 })
 
 router.get('/rss/ai/categorized', getCategorizedRss)
+router.get('/internal/cron/rss-refresh', refreshDailyCategorizedRss)
 
 // 根路径
 router.use('/', (_req, res) => {

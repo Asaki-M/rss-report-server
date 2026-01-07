@@ -15,5 +15,11 @@
         { "key": "Access-Control-Allow-Headers", "value": "Content-Type,Authorization" }
       ]
     }
+  ],
+  "crons": [
+    {
+      "path": "/internal/cron/rss-refresh",
+      "schedule": "0 0 * * *"
+    }
   ]
 }
